@@ -19,14 +19,17 @@
     "build": "tsc",
     "test": "npm run build && node --test tests/*.test.mjs",
     "prepack": "npm test",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "start:http": "node dist/http.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@prepbusiness/sdk": "0.1.0",
+    "express": "^5.3.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^22.0.0",
     "typescript": "~5.9.3"
   },
