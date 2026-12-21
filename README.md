@@ -4,7 +4,7 @@ Read-only inventory and shipment tools for a single PrepBusiness installation ov
 
 ## Connect a merchant
 
-Configure your MCP client to run `npx -y @prepbusiness/mcp@0.1.0` after publication. For a local build run `node /absolute/path/to/dist/cli.js`. Provide these environment variables to the process from your client’s secret store.
+Configure your MCP client to run `npx -y @prepbusiness/mcp@0.1.0`. For a local build run `node /absolute/path/to/dist/cli.js`. Provide these environment variables to the process from your client’s secret store.
 
 | Variable | Merchant example | Service provider example |
 | --- | --- | --- |
@@ -26,4 +26,4 @@ Results contain selected fields only. For long lists, request the next page. Eac
 
 ## Development
 
-Run `npm ci` and `npm test` after SDK publication. To test a pre-release SDK, run `npm install --no-save /path/to/prepbusiness-sdk-0.1.0.tgz` before testing. The integration tests use the MCP client over in-memory and stdio transports and require no customer account.
+Run `npm ci` and `npm test` to verify the registry release. To test a pre-release SDK, run `npm install --no-save /path/to/prepbusiness-sdk-0.1.0.tgz` before testing. The integration tests use the MCP client over in-memory and stdio transports and require no customer account.
