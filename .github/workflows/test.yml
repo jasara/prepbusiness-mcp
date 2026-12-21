@@ -13,6 +13,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Check whether the initial SDK release is available
+        id: sdk
+        run: |
+          if ! npm view @prepbusiness/sdk@0.1.0 version; then
+            echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.sdk.outputs.bootstrap == 'true'
+        with:
+          repository: jasara/prepbusiness-sdk-typescript
+          ref: 07ab1fdbaffc95a401406da5560d6dcd06f97fdc
+          path: .sdk
+      - name: Cache the pinned SDK tarball until npm publication
+        if: steps.sdk.outputs.bootstrap == 'true'
+        working-directory: .sdk
+        run: |
+          npm ci
+          npm pack
+          npm cache add ./prepbusiness-sdk-0.1.0.tgz
       - run: npm ci
       - run: npm test
       - run: npm pack --dry-run --ignore-scripts
