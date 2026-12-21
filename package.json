@@ -1,0 +1,33 @@
+{
+  "name": "@prepbusiness/mcp",
+  "version": "0.1.0",
+  "description": "Read-only PrepBusiness inventory and fulfilment tools for merchants and service providers",
+  "type": "module",
+  "bin": {
+    "prepbusiness-mcp": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm test",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@prepbusiness/sdk": "0.1.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.3"
+  }
+}
