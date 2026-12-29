@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { buffer } from 'node:stream/consumers';
 import test from 'node:test';
+import { auth, extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import { hostedApp } from '../dist/hosted.js';
 
 const config = {
@@ -50,6 +51,89 @@ test('protected resource discovery, bearer challenge and origin checks precede t
     assert.equal((await request('/mcp', { host: 'other.test' }, list)).status, 403);
     assert.equal((await request('/mcp')).status, 405);
 });
+
+test('a pre-registered client discovers the issuer and binds PKCE sign-in and refresh to this server', async test => {
+    await verifySignIn(test);
+});
+
+test('a CIMD client uses its URL without a secret for PKCE sign-in and refresh', async test => {
+    await verifySignIn(test, 'https://assistant.example.org/oauth/client.json');
+});
+
+async function verifySignIn(test, clientMetadataUrl) {
+    const resource = config.publicOrigin + '/mcp';
+    const request = await start(test, async (_url, options) => {
+        assert.equal(options.body.get('subject_token'), 'refreshed');
+        return exchange(merchant);
+    });
+    const challenge = extractWWWAuthenticateParams(await request('/mcp', {}, list));
+    assert.equal(challenge.resourceMetadataUrl.href, config.publicOrigin + '/.well-known/oauth-protected-resource/mcp');
+
+    const redirectUrl = 'https://assistant.example.org/callback';
+    let consent, verifier, tokens;
+    let information = clientMetadataUrl ? undefined : { client_id: 'assistant', client_secret: 'test-secret' };
+    const assistant = {
+        clientMetadata: { redirect_uris: [redirectUrl] },
+        redirectUrl,
+        clientMetadataUrl,
+        clientInformation: () => information,
+        saveClientInformation: value => { information = value; },
+        redirectToAuthorization: url => { consent = url; },
+        saveCodeVerifier: value => { verifier = value; },
+        codeVerifier: () => verifier,
+        saveTokens: value => { tokens = value; },
+        tokens: () => tokens,
+    };
+    const fetchFn = async (input, options) => {
+        const url = new URL(input);
+        if (url.href === challenge.resourceMetadataUrl.href) return request(url.pathname);
+        if (url.href === config.issuer + '/.well-known/oauth-authorization-server') {
+            return Response.json({
+                issuer: config.issuer, authorization_endpoint: config.issuer + '/oauth/authorize',
+                token_endpoint: config.issuer + '/oauth/token', response_types_supported: ['code'],
+                code_challenge_methods_supported: ['S256'],
+                client_id_metadata_document_supported: true,
+                token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
+            });
+        }
+        assert.equal(url.href, config.issuer + '/oauth/token');
+        const form = new URLSearchParams(options.body);
+        const authorization = new Headers(options.headers).get('Authorization');
+        if (clientMetadataUrl) {
+            assert.equal(authorization, null);
+            assert.equal(form.get('client_id'), clientMetadataUrl);
+            assert.equal(form.has('client_secret'), false);
+        } else {
+            assert.equal(authorization, 'Basic ' + Buffer.from('assistant:test-secret').toString('base64'));
+        }
+        assert.equal(form.get('resource'), resource);
+        if (form.get('grant_type') === 'authorization_code') {
+            assert.equal(form.get('code'), 'approved');
+            assert.equal(form.get('code_verifier'), verifier);
+            return Response.json({ access_token: 'initial', token_type: 'Bearer', refresh_token: 'rotate' });
+        }
+        assert.equal(form.get('grant_type'), 'refresh_token');
+        assert.equal(form.get('refresh_token'), 'rotate');
+        return Response.json({ access_token: 'refreshed', token_type: 'Bearer', refresh_token: 'rotated' });
+    };
+
+    const options = { serverUrl: resource, ...challenge, fetchFn };
+    assert.equal(await auth(assistant, options), 'REDIRECT');
+    assert.equal(consent.searchParams.get('client_id'), clientMetadataUrl ?? 'assistant');
+    assert.equal(consent.origin + consent.pathname, config.issuer + '/oauth/authorize');
+    assert.equal(consent.searchParams.get('redirect_uri'), redirectUrl);
+    assert.equal(consent.searchParams.get('resource'), resource);
+    assert.equal(consent.searchParams.get('code_challenge_method'), 'S256');
+    assert.match(consent.searchParams.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(consent.searchParams.get('scope'), challenge.scope);
+    assert.equal(await auth(assistant, { ...options, authorizationCode: 'approved' }), 'AUTHORIZED');
+    assert.equal(tokens.access_token, 'initial');
+    assert.equal(await auth(assistant, options), 'AUTHORIZED');
+    assert.equal(tokens.refresh_token, 'rotated');
+
+    const tools = await request('/mcp', { authorization: 'Bearer ' + tokens.access_token }, list);
+    assert.deepEqual((await tools.json()).result.tools.map(tool => tool.name), ['search_inventory']);
+}
 
 test('stateless requests use separate live scopes and only the exchanged credential reaches REST', async test => {
     let revoked = false;
