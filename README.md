@@ -44,8 +44,13 @@ The container serves a stateless Streamable HTTP endpoint at `/mcp`. It requires
 
 Terminate TLS at an ingress that preserves the public Host, limits requests and keeps authorization headers, request bodies, and response bodies out of logs. The container listens on all interfaces on port 8080. Use `/healthz` for probes.
 
-Configure the assistant with its own pre-registered OAuth client and exact redirect URI. It discovers the issuer through `/.well-known/oauth-protected-resource/mcp`. Request the published resource URL in the authorization and code exchange requests. The user selects one account and, for a merchant, one connected service provider. A new consent replaces the previous authorization for the same assistant and user.
+The assistant discovers the issuer through `/.well-known/oauth-protected-resource/mcp`. If the issuer advertises `client_id_metadata_document_supported` and has approved the assistant's [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) (CIMD), the assistant uses the exact HTTPS document URL as its client ID without a secret. Otherwise configure a pre-registered confidential client. Both use S256 PKCE and request the published resource URL in the authorization and code exchange requests. The user selects one account and, for a merchant, one connected service provider. A new consent replaces the previous authorization for the same client ID and user. Assistants sharing one metadata URL also share this grant.
 
 Each request exchanges the MCP credential at the issuer for an API credential valid for at most 60 seconds. The server builds tools from the returned account and scopes and discards that request's context on completion. It never accepts an account choice from the assistant as authorization. A provider may supply a client ID for inventory within its existing API permissions.
 
 Test the hosted service with `npm test`. Before making a directory submission, connect the public URL in the target application and test both account types, including revocation.
+
+### Configure the issuer
+
+1. For CIMD, verify the publisher and all HTTPS callbacks, then add the exact client ID URL to `PLATFORM_OAUTH_MCP_CIMD_URLS` on the issuer. For a confidential assistant, register its exact HTTPS callback, approve only the five read scopes in the discovery response, enable its ID in `PLATFORM_OAUTH_MCP_CLIENT_IDS` and provide its credentials through the assistant's secure OAuth settings.
+2. Register a separate token exchange client. Store its ID and secret under the two `MCP_EXCHANGE_*` keys above in the hosted server’s secret store. Set `PLATFORM_OAUTH_MCP_EXCHANGE_CLIENT_ID` on the issuer. Never share the exchange secret with an assistant. Verify the public resource URL, issuer and API audience (`apiOrigin` plus `/api`) match across both services.
