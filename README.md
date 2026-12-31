@@ -1,10 +1,16 @@
 # PrepBusiness MCP
 
-Read-only inventory and shipment tools for a single PrepBusiness installation over stdio. Runs on Node.js 22+ and uses the published interface of `@prepbusiness/sdk`.
+Read-only PrepBusiness inventory, warehouse, merchant and shipment tools. The local CLI and hosted Cloudflare Worker share the same generated tools and use the [PrepBusiness TypeScript SDK](https://github.com/jasara/prepbusiness-sdk-typescript) for every API operation.
 
-## Connect a merchant
+## Hosted sign-in
 
-Configure your MCP client to run `npx -y @prepbusiness/mcp@0.1.0`. For a local build run `node /absolute/path/to/dist/cli.js`. Provide these environment variables to the process from your client’s secret store.
+The hosted endpoint is `https://mcp.prepbusiness.com/mcp`. Connect with a Streamable HTTP client that supports PrepBusiness OAuth. Sign in and select one account. A merchant selects one connected service provider. A provider can choose an authorized merchant for an inventory search.
+
+The client discovers the issuer through `/.well-known/oauth-protected-resource/mcp` and uses PKCE with a supported Client ID Metadata Document (CIMD) or a pre-registered client. The Worker exchanges the connector bearer for an API credential valid for up to 60 seconds. Every request gets a new server with the account and read permissions returned by the issuer. No session database or Durable Object is required.
+
+## Local stdio
+
+On Node.js 22+, configure your MCP client to run `npx -y @prepbusiness/mcp`. Pin a reviewed version for reproducible installs. For a local build run `node /absolute/path/to/dist/cli.js`. Provide these environment variables to the process from your client’s secret store.
 
 | Variable | Merchant example | Service provider example |
 | --- | --- | --- |
@@ -24,33 +30,43 @@ The installation configuration chooses the tool list and request headers. Use a 
 
 Results contain selected fields only. For long lists, request the next page. Each call is independent. Switching accounts requires a separate installation or restarting with new settings.
 
+## Generating tools
+
+`npm run build` generates `src/tools.generated.ts` from `@prepbusiness/sdk/openapi.json` and compiles the server. No backend checkout, private schema or network access is needed after installing dependencies. The JSON is only used at build time.
+
+The [generator](scripts/generate.mjs) accepts public GET collections with an explicit `x-mcp` block. Each block defines the read scope, tool names, account types, query parameters and selected response fields. A provider tool can opt into merchant selection. A merchant tool always uses the merchant from the installation. Generation fails when a required parameter is missing, a field becomes unavailable or a tool name collides. The Worker advertises the resulting scopes in discovery and authentication challenges.
+
+Change tool definitions in the public API specification. The [SDK refresh](https://github.com/jasara/prepbusiness-sdk-typescript/blob/main/.github/workflows/refresh.yml) tracks the deployed document. After an SDK release, the [daily SDK check](.github/workflows/refresh-sdk.yml) proposes an exact dependency update and tests both transports before review. It can also run on demand. Review the resulting tool list and permissions before release.
+
 ## Development
 
-Run `npm ci` and `npm test` to verify the registry release. To test a pre-release SDK, run `npm install --no-save /path/to/prepbusiness-sdk-0.1.0.tgz` before testing. The integration tests use the MCP client over in-memory and stdio transports and require no customer account.
+Use Node.js 24 for Worker development. The tests use simulated credentials and upstream responses.
 
-## Hosted HTTP service
+```sh
+npm ci
+npm test
+npm run test:worker
+```
 
-The container serves a stateless Streamable HTTP endpoint at `/mcp`. It requires the PrepBusiness OAuth token exchange. Configure the server from a secret manager and run `npm ci && npm run build && npm run start:http`, or build the Dockerfile. The CLI remains available independently.
+The first suite exercises generation, stdio, discovery, OAuth sign-in, refresh, revocation and account isolation. The second uses Wrangler to build the Worker without deploying and runs the bundle in Cloudflare's local runtime. It verifies token exchange, inventory access and redirect rejection. For an unpublished SDK, install its tarball with `npm install --no-save /path/to/sdk.tgz` after `npm ci`.
 
-| Variable | Purpose |
+## Releases
+
+The [CLI release workflow](.github/workflows/release.yml) publishes the executable and tool definitions to npm from a reviewed GitHub release. The tag must match the package version and the SDK must be pinned to a released npm version.
+
+DevOps owns the [hosted deployment](.github/workflows/worker.yml). It runs manually on `main`, separately from npm publication. Protect the GitHub `production` environment with DevOps reviewers. Configure the `CLOUDFLARE_ACCOUNT_ID` variable and a scoped `CLOUDFLARE_API_TOKEN` secret in that environment. Only the deployment step receives this token.
+
+The [Worker configuration](wrangler.jsonc) binds the custom domain, disables preview and workers.dev URLs, and declares the public origins. Keep `fetch_redirect_error` enabled so credential-bearing requests reject redirects.
+
+| Worker binding | Purpose |
 | --- | --- |
-| MCP_PUBLIC_ORIGIN | Public HTTPS origin of the connector, without the path or trailing slash |
-| PREPBUSINESS_ISSUER | HTTPS origin from the authorization server metadata |
-| PREPBUSINESS_API_ORIGIN | HTTPS origin of the REST API. The resource is this origin plus `/api` |
-| MCP_EXCHANGE_CLIENT_ID | Dedicated confidential client ID for token exchange |
-| MCP_EXCHANGE_CLIENT_SECRET | Corresponding secret, supplied only to the hosted process |
-| MCP_ALLOWED_ORIGINS | Optional comma-separated HTTPS origins allowed to send an Origin header |
-| HOST and PORT | Defaults to 127.0.0.1 and 8080 outside Docker |
+| MCP_PUBLIC_ORIGIN | HTTPS origin of the connector. Appending `/mcp` must match its OAuth audience. |
+| PREPBUSINESS_ISSUER | HTTPS origin serving the existing authorization server and token endpoint. |
+| PREPBUSINESS_API_ORIGIN | HTTPS REST origin. Appending `/api` must match the API audience. |
+| MCP_ALLOWED_ORIGINS | Optional comma-separated list of additional trusted HTTPS browser origins. |
+| MCP_EXCHANGE_CLIENT_ID | Confidential exchange client identifier from Infisical. |
+| MCP_EXCHANGE_CLIENT_SECRET | Confidential exchange credential from Infisical. |
 
-Terminate TLS at an ingress that preserves the public Host, limits requests and keeps authorization headers, request bodies, and response bodies out of logs. The container listens on all interfaces on port 8080. Use `/healthz` for probes.
+Provision the Worker in the target account and use [Infisical's Workers sync](https://infisical.com/docs/integrations/secret-syncs/cloudflare-workers) for the two exchange bindings. Keep credentials out of source control, build artifacts and logs. The Worker returns 503 until its required configuration is present. Ensure the issuer supports token exchange, recognizes the MCP audience and permits the intended assistant clients.
 
-The assistant discovers the issuer through `/.well-known/oauth-protected-resource/mcp`. If the issuer advertises `client_id_metadata_document_supported` and has approved the assistant's [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) (CIMD), the assistant uses the exact HTTPS document URL as its client ID without a secret. Otherwise configure a pre-registered confidential client. Both use S256 PKCE and request the published resource URL in the authorization and code exchange requests. The user selects one account and, for a merchant, one connected service provider. A new consent replaces the previous authorization for the same client ID and user. Assistants sharing one metadata URL also share this grant.
-
-Each request exchanges the MCP credential at the issuer for an API credential valid for at most 60 seconds. The server builds tools from the returned account and scopes and discards that request's context on completion. It never accepts an account choice from the assistant as authorization. A provider may supply a client ID for inventory within its existing API permissions.
-
-Test the hosted service with `npm test`. Before making a directory submission, connect the public URL in the target application and test both account types, including revocation.
-
-### Configure the issuer
-
-1. For CIMD, verify the publisher and all HTTPS callbacks, then add the exact client ID URL to `PLATFORM_OAUTH_MCP_CIMD_URLS` on the issuer. For a confidential assistant, register its exact HTTPS callback, approve only the five read scopes in the discovery response, enable its ID in `PLATFORM_OAUTH_MCP_CLIENT_IDS` and provide its credentials through the assistant's secure OAuth settings.
-2. Register a separate token exchange client. Store its ID and secret under the two `MCP_EXCHANGE_*` keys above in the hosted server’s secret store. Set `PLATFORM_OAUTH_MCP_EXCHANGE_CLIENT_ID` on the issuer. Never share the exchange secret with an assistant. Verify the public resource URL, issuer and API audience (`apiOrigin` plus `/api`) match across both services.
+Before enabling traffic, confirm `GET /healthz` returns 204, discovery identifies the expected resource and an unauthenticated `POST /mcp` returns a 401 Bearer challenge. Verify sign-in, refresh, tool calls and revocation with both account types. Check the issuer's rate limits under shared outbound IPs. Keep request bodies and authorization headers out of logs.

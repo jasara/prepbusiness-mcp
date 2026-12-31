@@ -1,31 +1,27 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { request as httpRequest } from 'node:http';
-import { buffer } from 'node:stream/consumers';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { auth, extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
-import { hostedApp } from '../dist/hosted.js';
+import { tools } from '../dist/tools.generated.js';
+import worker, { handleRequest, hostedConfig } from '../dist/hosted.js';
 
-const config = {
+const config = hostedConfig.parse({
     issuer: 'https://login.example.org', apiOrigin: 'https://api.example.org',
     publicOrigin: 'https://mcp.example.org', clientId: 'connector', clientSecret: 'secret',
-};
+});
 const merchant = { type: 'merchant', id: 11, scopes: ['inventory.view'], routing_service_providers: [{ id: 7 }] };
 const provider = { type: 'service_provider', id: 9, scopes: ['merchants.view'] };
 
-async function start(test, upstream) {
-    const server = hostedApp(config, upstream).listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    test.after(() => server.close());
-    const url = 'http://127.0.0.1:' + server.address().port;
-    return async (path, headers, body) => {
-        const outgoing = httpRequest(url + path, {
+function start(upstream) {
+    return (path, headers, body) => {
+        const url = new URL(path, config.publicOrigin);
+        if (headers?.host) url.host = headers.host;
+        const request = new Request(url, {
             method: body ? 'POST' : 'GET',
-            headers: { host: 'mcp.example.org', accept: 'application/json, text/event-stream', 'content-type': 'application/json', ...headers },
+            headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', ...headers },
+            body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
         });
-        outgoing.end(body && JSON.stringify(body));
-        const [incoming] = await once(outgoing, 'response');
-        return new Response(await buffer(incoming), { status: incoming.statusCode, headers: incoming.headers });
+        return handleRequest(request, config, upstream);
     };
 }
 
@@ -37,32 +33,61 @@ function exchange(account) {
 }
 const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
 
-test('protected resource discovery, bearer challenge and origin checks precede token exchange', async test => {
-    const request = await start(test, () => assert.fail('unexpected upstream call'));
+test('protected resource discovery, bearer challenge and origin checks precede token exchange', async () => {
+    const request = start(() => assert.fail('unexpected upstream call'));
     const metadata = await request('/.well-known/oauth-protected-resource/mcp');
     const data = await metadata.json();
     assert.equal(data.resource, config.publicOrigin + '/mcp');
+    assert.equal(metadata.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await (await request('/.well-known/oauth-protected-resource')).json(), data);
+    assert.equal((await request('/healthz')).status, 204);
+    assert.equal((await request('/not-found')).status, 404);
     assert.deepEqual(data.authorization_servers, [config.issuer]);
     assert.ok(data.scopes_supported.every(scope => scope.endsWith('.view') || scope.endsWith('.index')));
     const challenge = await request('/mcp', {}, list);
     assert.equal(challenge.status, 401);
+    assert.deepEqual(data.scopes_supported, [...new Set(tools.map(tool => tool.scope))].sort());
+    assert.equal(extractWWWAuthenticateParams(challenge).scope, data.scopes_supported.join(' '));
     assert.match(challenge.headers.get('www-authenticate'), /oauth-protected-resource\/mcp/);
     assert.equal((await request('/mcp', { origin: 'https://other.test' }, list)).status, 403);
     assert.equal((await request('/mcp', { host: 'other.test' }, list)).status, 403);
     assert.equal((await request('/mcp')).status, 405);
 });
 
-test('a pre-registered client discovers the issuer and binds PKCE sign-in and refresh to this server', async test => {
-    await verifySignIn(test);
+test('a missing exchange secret disables the Worker without leaking any configuration', async () => {
+    const request = new Request(config.publicOrigin + '/healthz');
+    const response = await worker.fetch(request, {
+        MCP_PUBLIC_ORIGIN: config.publicOrigin, PREPBUSINESS_ISSUER: config.issuer,
+        PREPBUSINESS_API_ORIGIN: config.apiOrigin, MCP_EXCHANGE_CLIENT_ID: 'client',
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(await response.text(), '');
 });
 
-test('a CIMD client uses its URL without a secret for PKCE sign-in and refresh', async test => {
-    await verifySignIn(test, 'https://assistant.example.org/oauth/client.json');
+test('invalid, oversized and compressed JSON keep their HTTP client errors before exchange', async () => {
+    const request = start(() => assert.fail('unexpected upstream call'));
+    const headers = { authorization: 'Bearer merchant' };
+    const compressed = gzipSync(JSON.stringify(list));
+
+    assert.equal((await request('/mcp', headers, Buffer.from('{'))).status, 400);
+    assert.equal((await request('/mcp', headers, [list])).status, 400);
+    assert.equal((await request('/mcp', { ...headers, 'content-type': 'text/plain' }, list)).status, 400);
+    assert.equal((await request('/mcp', headers, { text: 'x'.repeat(65536) })).status, 413);
+    assert.equal((await request('/mcp', { ...headers, 'content-encoding': 'gzip' }, compressed)).status, 415);
 });
 
-async function verifySignIn(test, clientMetadataUrl) {
+test('a pre-registered client discovers the issuer and binds PKCE sign-in and refresh to this server', async () => {
+    await verifySignIn();
+});
+
+test('a CIMD client uses its URL without a secret for PKCE sign-in and refresh', async () => {
+    await verifySignIn('https://assistant.example.org/oauth/client.json');
+});
+
+async function verifySignIn(clientMetadataUrl) {
     const resource = config.publicOrigin + '/mcp';
-    const request = await start(test, async (_url, options) => {
+    const request = start(async (_url, options) => {
         assert.equal(options.body.get('subject_token'), 'refreshed');
         return exchange(merchant);
     });
@@ -135,9 +160,9 @@ async function verifySignIn(test, clientMetadataUrl) {
     assert.deepEqual((await tools.json()).result.tools.map(tool => tool.name), ['search_inventory']);
 }
 
-test('stateless requests use separate live scopes and only the exchanged credential reaches REST', async test => {
+test('stateless requests use separate live scopes and only the exchanged credential reaches REST', async () => {
     let revoked = false;
-    const request = await start(test, async (input, options) => {
+    const request = start(async (input, options) => {
         if (typeof input === 'string') {
             assert.equal(input, config.issuer + '/oauth/token');
             assert.equal(options.redirect, 'error');
@@ -150,7 +175,7 @@ test('stateless requests use separate live scopes and only the exchanged credent
         assert.equal(input.headers.get('authorization'), 'Bearer api-11');
         assert.equal(input.headers.get('x-service-provider-id'), '7');
         assert.equal(input.headers.get('x-selected-client-id'), '11');
-        return Response.json({ data: [{ merchant_id: 11, merchant_sku: 'A', internal_notes: 'private' }], total: 1 });
+        return Response.json({ data: [{ merchant_id: 11, merchant_sku: 'ABC', internal_notes: 'private' }], total: 1 });
     });
     const tools = await Promise.all(['merchant', 'provider'].map(async token => {
         const response = await request('/mcp', { authorization: 'Bearer ' + token }, list);
@@ -159,24 +184,25 @@ test('stateless requests use separate live scopes and only the exchanged credent
     }));
     assert.deepEqual(tools, [['search_inventory'], ['list_merchants']]);
 
-    const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_inventory', arguments: { query: 'A' } } };
+    const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_inventory', arguments: { query: 'ABC' } } };
     const result = await (await request('/mcp', { authorization: 'Bearer merchant' }, call)).json();
-    assert.equal(result.result.structuredContent.items[0].sku, 'A');
+    assert.equal(result.result.structuredContent.items[0].sku, 'ABC');
     assert.doesNotMatch(JSON.stringify(result), /private|secret|api-11/);
     revoked = true;
     assert.equal((await request('/mcp', { authorization: 'Bearer merchant' }, call)).status, 401);
 });
 
-test('ambiguous routing and invalid upstream credentials fail closed without exposing secrets', async test => {
-    const request = await start(test, async (_url, options) => {
+test('ambiguous routing and invalid upstream credentials fail closed without exposing secrets', async () => {
+    const request = start(async (_url, options) => {
         switch (options.body.get('subject_token')) {
             case 'ambiguous': return exchange({ ...merchant, routing_service_providers: [{ id: 7 }, { id: 8 }] });
             case 'missing': return exchange({ ...merchant, routing_service_providers: [] });
             case 'slow': return new Response('secret', { status: 429, headers: { 'retry-after': '15' } });
+            case 'upstream': throw Object.assign(new Error('secret'), { status: 415 });
             default: return new Response('secret', { status: 401 });
         }
     });
-    for (const token of ['ambiguous', 'missing', 'broken']) {
+    for (const token of ['ambiguous', 'missing', 'broken', 'upstream']) {
         const response = await request('/mcp', { authorization: 'Bearer ' + token }, list);
         assert.equal(response.status, 502);
         assert.doesNotMatch(await response.text(), /secret/);
@@ -184,4 +210,37 @@ test('ambiguous routing and invalid upstream credentials fail closed without exp
     const response = await request('/mcp', { authorization: 'Bearer slow' }, list);
     assert.equal(response.status, 429);
     assert.equal(response.headers.get('retry-after'), '15');
+});
+
+test('a timeout reading the issuer response is a gateway timeout without a sign-in challenge', async () => {
+    const request = start(async () => new Response(new ReadableStream({
+        start(controller) {
+            controller.error(new DOMException('private issuer details', 'TimeoutError'));
+        },
+    })));
+
+    const response = await request('/mcp', { authorization: 'Bearer merchant' }, list);
+    assert.equal(response.status, 504);
+    assert.equal(response.headers.has('www-authenticate'), false);
+    assert.doesNotMatch(await response.text(), /private issuer details/);
+});
+
+test('an exchange configuration failure does not challenge a valid bearer', async () => {
+    const request = start(async (_url, options) => {
+        const error = options.body.get('subject_token');
+        if (error === 'malformed') return new Response('private issuer details', { status: 400 });
+        return Response.json({ error, error_description: 'private issuer details' }, { status: 400 });
+    });
+
+    for (const error of ['invalid_target', 'unsupported_grant_type', 'malformed']) {
+        const response = await request('/mcp', { authorization: 'Bearer ' + error }, list);
+        assert.equal(response.status, 502);
+        assert.equal(response.headers.has('www-authenticate'), false);
+        assert.doesNotMatch(await response.text(), /private issuer details/);
+    }
+    for (const error of ['invalid_grant', 'invalid_request', 'invalid_token']) {
+        const response = await request('/mcp', { authorization: 'Bearer ' + error }, list);
+        assert.equal(response.status, 401);
+        assert.match(response.headers.get('www-authenticate'), /oauth-protected-resource/);
+    }
 });

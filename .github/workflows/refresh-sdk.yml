@@ -1,0 +1,56 @@
+name: Refresh PrepBusiness SDK
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 7 * * *'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-prepbusiness-sdk
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check for a stable registry release
+        id: release
+        run: |
+          latest=$(npm view @prepbusiness/sdk@latest version)
+          current=$(node -p "require('./package-lock.json').packages['node_modules/@prepbusiness/sdk'].version")
+          pinned=$(node -p "require('./package.json').dependencies['@prepbusiness/sdk']")
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$latest" != "$pinned" ]] && printf '%s\n' "$current" "$latest" | sort -V -C; then
+            echo "version=$latest" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Regenerate and verify both transports
+        if: steps.release.outputs.version
+        env:
+          SDK_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          npm install --ignore-scripts --save-exact "@prepbusiness/sdk@$SDK_VERSION"
+          npm ci
+          npm test
+          npm run test:worker
+      - uses: peter-evans/create-pull-request@v7
+        if: steps.release.outputs.version
+        with:
+          branch: automation/refresh-sdk
+          add-paths: |
+            package.json
+            package-lock.json
+          title: Update PrepBusiness SDK to ${{ steps.release.outputs.version }}
+          commit-message: Update SDK and regenerate MCP tools from its public OpenAPI document
+          body: Both transports passed with this SDK. Review the updated tools before release.
