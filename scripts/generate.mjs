@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import specification from '@prepbusiness/sdk/openapi.json' with { type: 'json' };
+import definitions from '../tools.json' with { type: 'json' };
 
 const name = z.string().regex(/^[a-z][a-zA-Z0-9_]*$/);
 const mapping = z.record(name, z.string().min(1));
@@ -9,7 +10,11 @@ const searchConstraints = z.strictObject({
     minLength: z.int().positive(),
     ignore: z.string().min(1),
 });
-const extension = z.strictObject({
+const queryParameter = z.union([
+    z.string().min(1),
+    z.strictObject({ key: z.string().min(1), search: searchConstraints }),
+]);
+const toolMapping = z.strictObject({
     scope: z.string().regex(/^[a-z_]+\.(view|index)$/),
     tools: z.array(z.strictObject({
         name,
@@ -17,7 +22,7 @@ const extension = z.strictObject({
         selectMerchant: z.boolean().default(false),
         description: z.string().min(1),
     })).min(1),
-    query: mapping.default({}),
+    query: z.record(name, queryParameter).default({}),
     flags: mapping.default({}),
     fixedQuery: z.record(name, z.int().positive()).default({}),
     localPageSize: z.int().positive().optional(),
@@ -29,12 +34,14 @@ function types(schema) {
     return Array.isArray(schema.type) ? schema.type : [schema.type];
 }
 
-function queryInput(input, key, schema) {
+function queryInput(input, parameter, take) {
+    const { key, search } = typeof parameter === 'string' ? { key: parameter } : parameter;
+    const schema = take(key);
     const page = input === 'page';
+    if (page && search) throw new Error('Search constraints require a text input');
     const supported = page ? types(schema).includes('integer') : schema.type === 'string';
     if (!supported) throw new Error('Unsupported query schema for ' + key);
 
-    const search = page ? undefined : searchConstraints.optional().parse(schema['x-mcp-search']);
     const minimum = Math.max(search?.minLength ?? 1, (page ? schema.minimum : schema.minLength) ?? 1);
     const limit = page ? Number.MAX_SAFE_INTEGER : 200;
     const maximum = Math.min(limit, (page ? schema.maximum : schema.maxLength) ?? limit);
@@ -58,7 +65,7 @@ function inputsFor(parameters, config, resolve) {
         return resolve(parameter.schema);
     }
 
-    const inputs = Object.entries(config.query).map(([input, key]) => queryInput(input, key, take(key)));
+    const inputs = Object.entries(config.query).map(([input, parameter]) => queryInput(input, parameter, take));
     for (const [input, key] of Object.entries(config.flags)) {
         if (input === 'page') throw new Error('page cannot be a flag');
         const required = query.get(key)?.required;
@@ -119,14 +126,13 @@ function checkResponse(operation, config, resolve) {
     }
 }
 
-function operationTools(path, method, item, resolve) {
-    const operation = item[method];
+function operationTools(path, item, config, resolve) {
+    const operation = item.get;
     const collectionPath = /^\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(path);
-    if (method !== 'get' || operation['x-public'] !== true || !collectionPath || operation.requestBody) {
+    if (operation['x-public'] !== true || !collectionPath || operation.requestBody) {
         throw new Error('Only public GET collections are supported');
     }
 
-    const config = extension.parse(operation['x-mcp']);
     const parameters = [...(item.parameters ?? []), ...(operation.parameters ?? [])];
     const inputs = inputsFor(parameters, config, resolve);
     checkResponse(operation, config, resolve);
@@ -141,7 +147,7 @@ function operationTools(path, method, item, resolve) {
     });
 }
 
-export function generateTools(document) {
+export function generateTools(document, mappings) {
     function resolve(schema) {
         const seen = new Set();
         while (schema.$ref !== undefined) {
@@ -158,19 +164,28 @@ export function generateTools(document) {
         return schema;
     }
 
-    const tools = new Map();
+    const operations = new Map();
     for (const [path, item] of Object.entries(document.paths)) {
-        for (const [method, operation] of Object.entries(item)) {
-            if (!Object.hasOwn(operation, 'x-mcp')) continue;
+        const id = item.get?.operationId;
+        if (!id || !Object.hasOwn(mappings, id)) continue;
+        if (operations.has(id)) throw new Error('Duplicate GET operation ID ' + id);
+        operations.set(id, { path, item });
+    }
 
-            try {
-                for (const tool of operationTools(path, method, item, resolve)) {
-                    if (tools.has(tool.name)) throw new Error('Duplicate MCP tool ' + tool.name);
-                    tools.set(tool.name, tool);
-                }
-            } catch (error) {
-                throw new Error(method.toUpperCase() + ' ' + path + ': ' + error.message, { cause: error });
+    const tools = new Map();
+    for (const [id, mapping] of Object.entries(mappings)) {
+        const operation = operations.get(id);
+        if (!operation) throw new Error('Missing public GET operation ' + id);
+
+        const { path, item } = operation;
+        try {
+            const config = toolMapping.parse(mapping);
+            for (const tool of operationTools(path, item, config, resolve)) {
+                if (tools.has(tool.name)) throw new Error('Duplicate MCP tool ' + tool.name);
+                tools.set(tool.name, tool);
             }
+        } catch (error) {
+            throw new Error('GET ' + path + ' (' + id + '): ' + error.message, { cause: error });
         }
     }
     if (!tools.size) throw new Error('No public MCP tools found');
@@ -178,7 +193,7 @@ export function generateTools(document) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-    const tools = generateTools(specification);
+    const tools = generateTools(specification, definitions);
     const paths = [...new Set(tools.map(tool => tool.path))].map(path => JSON.stringify(path));
     const source = '// Generated by npm run generate from public OpenAPI operations.\n'
         + "import type { Tool } from './tool.js';\n"

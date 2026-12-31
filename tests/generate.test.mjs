@@ -3,16 +3,20 @@ import test from 'node:test';
 import { inputSchema } from '../dist/tool.js';
 import { generateTools } from '../scripts/generate.mjs';
 
+function definition() {
+    return {
+        scope: 'inventory.view',
+        tools: [{ name: 'find_items', accounts: ['merchant'], description: 'Find items.' }],
+        query: { search: 'q' },
+        collection: 'items',
+        fields: { label: 'title' },
+    };
+}
+
 function operation() {
     return {
+        operationId: 'list-items',
         'x-public': true,
-        'x-mcp': {
-            scope: 'inventory.view',
-            tools: [{ name: 'find_items', accounts: ['merchant'], description: 'Find items.' }],
-            query: { search: 'q' },
-            collection: 'items',
-            fields: { label: 'title' },
-        },
         parameters: [{ in: 'query', name: 'q', schema: { type: 'string', maxLength: 5 } }],
         responses: { 200: { content: { 'application/json': { schema: {
             properties: { data: { type: 'array', items: { properties: {
@@ -22,14 +26,14 @@ function operation() {
     };
 }
 
-function generate(get) {
-    return generateTools({ paths: { '/items': { get } } });
+function generate(get, mapping = definition()) {
+    return generateTools({ paths: { '/items': { get } } }, { 'list-items': mapping });
 }
 
-test('only public opt-ins generate tools and local JSON pointers respect private fields', () => {
+test('only locally selected public operations generate tools and local JSON pointers respect private fields', () => {
     const get = operation();
-    const unlisted = operation();
-    delete unlisted['x-mcp'];
+    const unlisted = { ...operation(), operationId: 'list-other' };
+    const mappings = { 'list-items': definition() };
     const data = get.responses[200].content['application/json'].schema.properties.data;
     const row = data.items;
     data.items = { allOf: [{ $ref: '#/components/schemas/entry' }] };
@@ -37,33 +41,49 @@ test('only public opt-ins generate tools and local JSON pointers respect private
         paths: { '/items': { get }, '/unlisted': { get: unlisted } },
         components: { schemas: { entry: { $ref: '#/components/schemas/a~1b~0c' }, 'a/b~c': row } },
     };
-    const tools = generateTools(document);
+    const tools = generateTools(document, mappings);
     assert.deepEqual(tools.map(tool => tool.name), ['find_items']);
     assert.equal(tools[0].path, '/items');
     assert.equal(inputSchema(tools[0]).safeParse({ search: '12345' }).success, true);
     assert.equal(inputSchema(tools[0]).safeParse({ search: '123456' }).success, false);
 
     row.properties.title['x-public'] = false;
-    assert.throws(() => generateTools(document), /public scalar response field title/);
+    assert.throws(() => generateTools(document, mappings), /public scalar response field title/);
     get['x-public'] = false;
-    assert.throws(() => generateTools(document), /public GET/);
+    assert.throws(() => generateTools(document, mappings), /public GET/);
+});
+
+test('the generator follows the operation ID and fails if it disappears or becomes ambiguous', () => {
+    const get = operation();
+    const mappings = { 'list-items': definition() };
+    const document = { paths: { '/renamed': { get } } };
+    assert.equal(generateTools(document, mappings)[0].path, '/renamed');
+
+    document.paths['/other'] = { get };
+    assert.throws(() => generateTools(document, mappings), /Duplicate.*list-items/);
+    assert.throws(() => generateTools({ paths: {} }, mappings), /list-items/);
 });
 
 test('generation rejects missing, circular and external references', () => {
     for (const $ref of ['#/missing', '#/parameters/0', 'https://example.org/private.json']) {
         const get = operation();
         get.parameters = [{ $ref }];
-        assert.throws(() => generateTools({ paths: { '/items': { get } }, parameters: get.parameters }), /reference/);
+        assert.throws(() => generateTools({ paths: { '/items': { get } }, parameters: get.parameters }, { 'list-items': definition() }), /reference/);
     }
 });
 
 test('generation rejects writes, duplicate names and unsafe account selection', () => {
     const get = operation();
-    assert.throws(() => generateTools({ paths: { '/items': { post: get } } }), /public GET/);
-    assert.throws(() => generateTools({ paths: { '/items': { get }, '/other': { get } } }), /Duplicate MCP tool/);
+    const mapping = definition();
+    const mappings = { 'list-items': mapping };
+    assert.throws(() => generateTools({ paths: { '/items': { post: get } } }, mappings), /public GET/);
 
-    get['x-mcp'].tools[0].selectMerchant = true;
-    assert.throws(() => generate(get), /Only providers/);
+    const other = { ...get, operationId: 'list-other' };
+    const document = { paths: { '/items': { get }, '/other': { get: other } } };
+    assert.throws(() => generateTools(document, { ...mappings, 'list-other': definition() }), /Duplicate MCP tool/);
+
+    mapping.tools[0].selectMerchant = true;
+    assert.throws(() => generate(get, mapping), /Only providers/);
 });
 
 test('text length errors use the constraints and leave the field description for discovery', () => {
@@ -77,26 +97,28 @@ test('text length errors use the constraints and leave the field description for
     assert.equal(short.success, false);
     assert.match(short.error.issues[0].message, /4 characters/);
 
-    schema['x-mcp-search'] = { minLength: 3, ignore: '-' };
-    const filtered = inputSchema(generate(get)[0]).safeParse({ search: 'A--B' });
+    const mapping = definition();
+    mapping.query.search = { key: 'q', search: { minLength: 3, ignore: '-' } };
+    const filtered = inputSchema(generate(get, mapping)[0]).safeParse({ search: 'A--B' });
     assert.equal(filtered.success, false);
     assert.match(filtered.error.issues[0].message, /3 characters.*-/);
 });
 
 test('page cannot be a flag or override local pagination', () => {
     const get = operation();
-    get['x-mcp'].query = {};
-    get['x-mcp'].flags = { page: 'q' };
-    assert.throws(() => generate(get), /page cannot be a flag/);
+    const mapping = definition();
+    mapping.query = {};
+    mapping.flags = { page: 'q' };
+    assert.throws(() => generate(get, mapping), /page cannot be a flag/);
 
-    get['x-mcp'].flags = {};
-    get['x-mcp'].query = { page: 'q' };
+    mapping.flags = {};
+    mapping.query = { page: 'q' };
     get.parameters[0].schema = { type: 'integer' };
     const page = get.responses[200].content['application/json'].schema.properties;
     for (const key of ['total', 'current_page', 'last_page']) page[key] = { type: 'integer' };
-    assert.equal(generate(get)[0].inputs[0].type, 'page');
-    get['x-mcp'].localPageSize = 10;
-    assert.throws(() => generate(get), /reserved input page/);
+    assert.equal(generate(get, mapping)[0].inputs[0].type, 'page');
+    mapping.localPageSize = 10;
+    assert.throws(() => generate(get, mapping), /reserved input page/);
 });
 
 test('generation rejects drift in query parameters and response shapes', () => {

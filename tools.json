@@ -1,0 +1,136 @@
+{
+    "get-inventory": {
+        "scope": "inventory.view",
+        "tools": [
+            {
+                "name": "search_inventory",
+                "accounts": [
+                    "merchant"
+                ],
+                "description": "Find your inventory by SKU or title and check stock availability."
+            },
+            {
+                "name": "search_merchant_inventory",
+                "accounts": [
+                    "service_provider"
+                ],
+                "selectMerchant": true,
+                "description": "Find inventory by SKU or title for a merchant served by this provider."
+            }
+        ],
+        "query": {
+            "query": {
+                "key": "q",
+                "search": {
+                    "minLength": 3,
+                    "ignore": "/\\"
+                }
+            },
+            "page": "page"
+        },
+        "fixedQuery": {
+            "per_page": 20
+        },
+        "collection": "items",
+        "fields": {
+            "id": "id",
+            "sku": "merchant_sku",
+            "title": "title",
+            "inStock": "quantity_in_stock",
+            "available": "available_quantity",
+            "allocated": "allocated_quantity",
+            "inbound": "inbound_quantity"
+        }
+    },
+    "get-inbound-shipments": {
+        "scope": "inbound_shipments.view",
+        "tools": [
+            {
+                "name": "list_inbound_shipments",
+                "accounts": [
+                    "merchant",
+                    "service_provider"
+                ],
+                "description": "Check incoming shipments, receiving status and quantities, newest first."
+            }
+        ],
+        "query": {
+            "page": "page"
+        },
+        "flags": {
+            "notReceived": "filters[not_received]"
+        },
+        "collection": "shipments",
+        "fields": {
+            "id": "id",
+            "name": "name",
+            "merchantId": "merchant_id",
+            "status": "status",
+            "expected": "expected_quantity",
+            "received": "received_quantity",
+            "eta": "eta"
+        }
+    },
+    "list-outbound-shipments": {
+        "scope": "outbound_shipments.view",
+        "tools": [
+            {
+                "name": "list_outbound_shipments",
+                "accounts": [
+                    "merchant",
+                    "service_provider"
+                ],
+                "description": "Check outbound shipment status and shipping dates, newest first."
+            }
+        ],
+        "query": {
+            "page": "page"
+        },
+        "flags": {
+            "notShipped": "filters[not_shipped]"
+        },
+        "collection": "shipments",
+        "fields": {
+            "id": "id",
+            "name": "name",
+            "merchantId": "merchant_id",
+            "status": "status",
+            "shippedAt": "shipped_at"
+        }
+    },
+    "list-warehouses": {
+        "scope": "warehouses.index",
+        "tools": [
+            {
+                "name": "list_warehouses",
+                "accounts": [
+                    "service_provider"
+                ],
+                "description": "List this service provider’s warehouse names and IDs."
+            }
+        ],
+        "collection": "warehouses",
+        "fields": {
+            "id": "id",
+            "name": "name"
+        }
+    },
+    "list-merchants": {
+        "scope": "merchants.view",
+        "tools": [
+            {
+                "name": "list_merchants",
+                "accounts": [
+                    "service_provider"
+                ],
+                "description": "List merchant IDs and names for this service provider."
+            }
+        ],
+        "localPageSize": 50,
+        "collection": "merchants",
+        "fields": {
+            "id": "id",
+            "name": "name"
+        }
+    }
+}
