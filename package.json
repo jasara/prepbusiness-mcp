@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@prepbusiness/sdk": "git+https://github.com/jasara/prepbusiness-sdk-typescript.git#de4fbdb307df8ffb4048d389ee9ca87ea43dd305",
+    "@prepbusiness/sdk": "git+https://github.com/jasara/prepbusiness-sdk-typescript.git#61c9e73890d08a9cd4ce79677679bb9a191dca42",
     "zod": "^4.3.6"
   },
   "devDependencies": {

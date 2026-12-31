@@ -12,7 +12,7 @@ const searchConstraints = z.strictObject({
 });
 const queryParameter = z.union([
     z.string().min(1),
-    z.strictObject({ key: z.string().min(1), search: searchConstraints }),
+    z.strictObject({ key: z.string().min(1), description: z.string().min(1).optional(), search: searchConstraints }),
 ]);
 const toolMapping = z.strictObject({
     scope: z.string().regex(/^[a-z_]+\.(view|index)$/),
@@ -35,7 +35,7 @@ function types(schema) {
 }
 
 function queryInput(input, parameter, take) {
-    const { key, search } = typeof parameter === 'string' ? { key: parameter } : parameter;
+    const { key, description, search } = typeof parameter === 'string' ? { key: parameter } : parameter;
     const schema = take(key);
     const page = input === 'page';
     if (page && search) throw new Error('Search constraints require a text input');
@@ -47,7 +47,7 @@ function queryInput(input, parameter, take) {
     const maximum = Math.min(limit, (page ? schema.maximum : schema.maxLength) ?? limit);
     if (minimum > maximum) throw new Error('Unsatisfiable bounds for ' + key);
 
-    return { input, key, type: page ? 'page' : 'text', description: schema.description, minimum, maximum, search };
+    return { input, key, type: page ? 'page' : 'text', description: description ?? schema.description, minimum, maximum, search };
 }
 
 function inputsFor(parameters, config, resolve) {

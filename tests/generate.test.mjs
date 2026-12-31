@@ -98,8 +98,10 @@ test('text length errors use the constraints and leave the field description for
     assert.match(short.error.issues[0].message, /4 characters/);
 
     const mapping = definition();
-    mapping.query.search = { key: 'q', search: { minLength: 3, ignore: '-' } };
-    const filtered = inputSchema(generate(get, mapping)[0]).safeParse({ search: 'A--B' });
+    mapping.query.search = { key: 'q', description: 'Enter a label without dashes.', search: { minLength: 3, ignore: '-' } };
+    const searchInput = inputSchema(generate(get, mapping)[0]);
+    assert.equal(searchInput.shape.search.description, mapping.query.search.description);
+    const filtered = searchInput.safeParse({ search: 'A--B' });
     assert.equal(filtered.success, false);
     assert.match(filtered.error.issues[0].message, /3 characters.*-/);
 });

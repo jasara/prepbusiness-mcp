@@ -21,6 +21,7 @@
         "query": {
             "query": {
                 "key": "q",
+                "description": "Search by title, SKU, identifier, tag or condition. Use at least 3 characters excluding slashes and backslashes, or the search filter is ignored.",
                 "search": {
                     "minLength": 3,
                     "ignore": "/\\"
